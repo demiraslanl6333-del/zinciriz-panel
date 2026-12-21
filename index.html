@@ -14,7 +14,7 @@
     .card { background:var(--card); border:1px solid var(--line); border-radius:14px; padding:14px; margin-bottom:14px; }
     label { display:block; font-size:12px; color:var(--muted); margin-top:10px; margin-bottom:4px; }
     label:first-child { margin-top:0; }
-    input, select { width:100%; padding:10px 12px; border-radius:10px; border:1px solid var(--line); background:#0c111a; color:var(--text); font-size:14px; }
+    input { width:100%; padding:10px 12px; border-radius:10px; border:1px solid var(--line); background:#0c111a; color:var(--text); font-size:14px; }
     .row { display:flex; gap:10px; margin-top:14px; flex-wrap:wrap; }
     button { border:0; border-radius:10px; padding:11px 16px; font-size:14px; font-weight:600; cursor:pointer; }
     .btn-primary { background:var(--accent); color:#111; }
@@ -30,29 +30,14 @@
 <body>
   <div class="wrap">
     <h1>Zincirİz — Canlı Cüzdan Takibi</h1>
-    <div class="badge">BNB Smart Chain · Parçalı RPC Logs (50 Blok)</div>
+    <div class="badge">BNB Smart Chain · Etherscan V2 BEP-20 Geçmişi</div>
 
     <div class="card">
-      <label for="rpc">BSC RPC Ucu</label>
-      <select id="rpc">
-        <option value="https://bsc-dataseed1.defibit.io/">DefiBit RPC</option>
-        <option value="https://bsc-dataseed1.ninicoin.io/">Ninicoin RPC</option>
-        <option value="https://bsc-dataseed.binance.org/">Binance Dataseed</option>
-        <option value="https://rpc.ankr.com/bsc">Ankr BSC Public</option>
-      </select>
-
-      <label for="customRpc">Özel RPC URL (opsiyonel — doluysa yukarıdakini geçersiz kılar)</label>
-      <input id="customRpc" placeholder="https://..." />
+      <label for="apiKey">API Anahtarı</label>
+      <input id="apiKey" placeholder="Etherscan / BscScan API Key" />
 
       <label for="addr">Takip Adresi (0x...)</label>
       <input id="addr" value="0x8e1e6bf7e13c400269987b65ab2b5724b016caef" />
-
-      <label for="range">Son Blok Aralığı</label>
-      <select id="range">
-        <option value="300" selected>Son ~300 blok (~15 dk)</option>
-        <option value="900">Son ~900 blok (~45 dk)</option>
-        <option value="1500">Son ~1.500 blok (~1 saat)</option>
-      </select>
 
       <div class="row">
         <button id="btnFetch" class="btn-primary" type="button">Şimdi Çek</button>
@@ -69,64 +54,25 @@
           <tr>
             <th>Blok</th>
             <th>Yön</th>
-            <th>Kontrat</th>
+            <th>Token</th>
             <th>Karşı Adres</th>
-            <th>Miktar (raw/1e18)</th>
+            <th>Miktar</th>
           </tr>
         </thead>
         <tbody id="rows">
-          <tr><td colspan="5">Veri çekmek için "Şimdi Çek" butonuna bas.</td></tr>
+          <tr><td colspan="5">API anahtarını girip "Şimdi Çek" butonuna bas.</td></tr>
         </tbody>
       </table>
     </div>
   </div>
 
   <script>
-    const TRANSFER_TOPIC = "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef";
-    const CHUNK_SIZE = 50;
-    const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     let timer = null;
     let busy = false;
 
-    const padTopic = (addr) => "0x" + addr.trim().toLowerCase().replace(/^0x/, "").padStart(64, "0");
-
-    async function rpcCall(url, method, params, retries = 2) {
-      let lastErr;
-      for (let i = 0; i <= retries; i++) {
-        try {
-          const res = await fetch(url, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ jsonrpc: "2.0", id: Date.now() + i, method, params })
-          });
-          const data = await res.json();
-          if (data.error) throw new Error(data.error.message || "RPC hatası");
-          return data.result;
-        } catch (e) {
-          lastErr = e;
-          if (i < retries) await sleep(800 * (i + 1));
-        }
-      }
-      throw lastErr;
-    }
-
-    async function getLogsChunked(url, baseFilter, fromBlock, toBlock, onProgress) {
-      const all = [];
-      let start = fromBlock;
-      while (start <= toBlock) {
-        const end = Math.min(start + CHUNK_SIZE - 1, toBlock);
-        onProgress(`Taranıyor: #${start} → #${end} / #${toBlock}`);
-        const logs = await rpcCall(url, "eth_getLogs", [{
-          ...baseFilter,
-          fromBlock: "0x" + start.toString(16),
-          toBlock: "0x" + end.toString(16)
-        }]);
-        if (Array.isArray(logs)) all.push(...logs);
-        start = end + 1;
-        if (start <= toBlock) await sleep(500);
-      }
-      return all;
-    }
+    const keyInput = document.getElementById("apiKey");
+    keyInput.value = localStorage.getItem("zinciriz_api_key") || "";
+    keyInput.addEventListener("input", () => localStorage.setItem("zinciriz_api_key", keyInput.value.trim()));
 
     async function fetchTransfers() {
       if (busy) return;
@@ -137,55 +83,37 @@
       errEl.textContent = "";
 
       try {
-        const customUrl = document.getElementById("customRpc").value.trim();
-        const url = customUrl || document.getElementById("rpc").value;
+        const apiKey = keyInput.value.trim();
         const addr = document.getElementById("addr").value.trim().toLowerCase();
-        const span = parseInt(document.getElementById("range").value, 10) || 300;
+        if (!apiKey) throw new Error("Önce API anahtarını gir.");
         if (!/^0x[0-9a-f]{40}$/.test(addr)) throw new Error("Geçerli bir 0x cüzdan adresi gir.");
 
-        const latestHex = await rpcCall(url, "eth_blockNumber", []);
-        const latest = parseInt(latestHex, 16);
-        const fromBlock = Math.max(0, latest - span + 1);
-        const topicAddr = padTopic(addr);
+        stEl.textContent = "BEP-20 transferleri çekiliyor...";
+        const url = `https://api.etherscan.io/v2/api?chainid=56&module=account&action=tokentx&address=${addr}&page=1&offset=25&sort=desc&apikey=${encodeURIComponent(apiKey)}`;
+        const res = await fetch(url);
+        const data = await res.json();
 
-        const incoming = await getLogsChunked(
-          url,
-          { topics: [TRANSFER_TOPIC, null, topicAddr] },
-          fromBlock,
-          latest,
-          (msg) => { stEl.textContent = "Giriş · " + msg; }
-        );
-        const outgoing = await getLogsChunked(
-          url,
-          { topics: [TRANSFER_TOPIC, topicAddr, null] },
-          fromBlock,
-          latest,
-          (msg) => { stEl.textContent = "Çıkış · " + msg; }
-        );
+        if (data.status !== "1" && !Array.isArray(data.result)) {
+          throw new Error(typeof data.result === "string" ? data.result : (data.message || "API hatası"));
+        }
 
-        const map = new Map();
-        for (const l of incoming) map.set(`${l.transactionHash}_${l.logIndex}`, { ...l, dir: "GİRİŞ" });
-        for (const l of outgoing) map.set(`${l.transactionHash}_${l.logIndex}`, { ...l, dir: "ÇIKIŞ" });
-
-        const list = [...map.values()].sort((a, b) => parseInt(b.blockNumber, 16) - parseInt(a.blockNumber, 16));
-
+        const list = Array.isArray(data.result) ? data.result : [];
         if (!list.length) {
-          rowsEl.innerHTML = '<tr><td colspan="5">Seçili blok aralığında BEP-20 transfer bulunamadı.</td></tr>';
+          rowsEl.innerHTML = '<tr><td colspan="5">BEP-20 transfer bulunamadı.</td></tr>';
         } else {
-          rowsEl.innerHTML = list.map((l) => {
-            const blk = parseInt(l.blockNumber, 16);
-            const from = "0x" + l.topics[1].slice(26);
-            const to = "0x" + l.topics[2].slice(26);
-            const peer = l.dir === "GİRİŞ" ? from : to;
-            const raw = BigInt(l.data || "0x0");
-            const amt = (Number(raw) / 1e18).toFixed(4);
-            return `<tr><td>${blk}</td><td>${l.dir}</td><td>${l.address.slice(0, 8)}…</td><td>${peer.slice(0, 8)}…</td><td>${amt}</td></tr>`;
+          rowsEl.innerHTML = list.map((tx) => {
+            const dir = tx.to.toLowerCase() === addr ? "GİRİŞ" : "ÇIKIŞ";
+            const peer = dir === "GİRİŞ" ? tx.from : tx.to;
+            const dec = parseInt(tx.tokenDecimal || "18", 10);
+            const amt = (Number(tx.value) / Math.pow(10, dec)).toFixed(4);
+            const sym = tx.tokenSymbol || tx.contractAddress.slice(0, 6);
+            return `<tr><td>${tx.blockNumber}</td><td>${dir}</td><td>${sym}</td><td>${peer.slice(0, 8)}…</td><td>${amt}</td></tr>`;
           }).join("");
         }
 
-        stEl.textContent = `Güncel · Blok #${latest} · ${list.length} kayıt`;
+        stEl.textContent = `Güncel · ${list.length} kayıt`;
       } catch (e) {
-        errEl.textContent = "RPC hatası: " + e.message;
+        errEl.textContent = "API hatası: " + e.message;
         stEl.textContent = "";
       } finally {
         busy = false;
