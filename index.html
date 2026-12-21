@@ -13,10 +13,9 @@
     .badge { display:inline-block; font-size:12px; padding:4px 10px; border-radius:999px; background:#221c09; color:var(--accent); border:1px solid #5c4707; margin-bottom:14px; }
     .card { background:var(--card); border:1px solid var(--line); border-radius:14px; padding:14px; margin-bottom:14px; }
     label { display:block; font-size:12px; color:var(--muted); margin-top:10px; margin-bottom:4px; }
-    label:first-child { margin-top:0; }
     input { width:100%; padding:10px 12px; border-radius:10px; border:1px solid var(--line); background:#0c111a; color:var(--text); font-size:14px; }
-    .row { display:flex; gap:10px; margin-top:14px; flex-wrap:wrap; }
-    button { border:0; border-radius:10px; padding:11px 16px; font-size:14px; font-weight:600; cursor:pointer; }
+    .row { display:flex; gap:10px; margin-top:14px; flex-wrap:wrap; align-items:center; }
+    button, a.btn { border:0; border-radius:10px; padding:11px 16px; font-size:14px; font-weight:600; cursor:pointer; text-decoration:none; display:inline-block; }
     .btn-primary { background:var(--accent); color:#111; }
     .btn-sec { background:#1c2636; color:var(--text); border:1px solid var(--line); }
     .err { color:var(--err); font-size:13px; margin-top:10px; word-break:break-word; }
@@ -30,18 +29,16 @@
 <body>
   <div class="wrap">
     <h1>Zincirİz — Canlı Cüzdan Takibi</h1>
-    <div class="badge">BNB Smart Chain · Etherscan V2 BEP-20 Geçmişi</div>
+    <div class="badge">BNB Smart Chain · Anahtarsız BEP-20 Geçmişi</div>
 
     <div class="card">
-      <label for="apiKey">API Anahtarı</label>
-      <input id="apiKey" placeholder="Etherscan / BscScan API Key" />
-
       <label for="addr">Takip Adresi (0x...)</label>
       <input id="addr" value="0x8e1e6bf7e13c400269987b65ab2b5724b016caef" />
 
       <div class="row">
         <button id="btnFetch" class="btn-primary" type="button">Şimdi Çek</button>
         <button id="btnAuto" class="btn-sec" type="button">Otomatik: Kapalı</button>
+        <a id="bscLink" class="btn btn-sec" href="https://bscscan.com/address/0x8e1e6bf7e13c400269987b65ab2b5724b016caef#tokentxns" target="_blank" rel="noopener">BscScan'de Aç</a>
       </div>
 
       <div id="status" class="ok"></div>
@@ -60,7 +57,7 @@
           </tr>
         </thead>
         <tbody id="rows">
-          <tr><td colspan="5">API anahtarını girip "Şimdi Çek" butonuna bas.</td></tr>
+          <tr><td colspan="5">"Şimdi Çek" butonuna bas.</td></tr>
         </tbody>
       </table>
     </div>
@@ -70,9 +67,16 @@
     let timer = null;
     let busy = false;
 
-    const keyInput = document.getElementById("apiKey");
-    keyInput.value = localStorage.getItem("zinciriz_api_key") || "";
-    keyInput.addEventListener("input", () => localStorage.setItem("zinciriz_api_key", keyInput.value.trim()));
+    const addrInput = document.getElementById("addr");
+    const bscLink = document.getElementById("bscLink");
+
+    function syncLink() {
+      const a = addrInput.value.trim();
+      if (/^0x[0-9a-fA-F]{40}$/.test(a)) {
+        bscLink.href = `https://bscscan.com/address/${a}#tokentxns`;
+      }
+    }
+    addrInput.addEventListener("input", syncLink);
 
     async function fetchTransfers() {
       if (busy) return;
@@ -83,37 +87,36 @@
       errEl.textContent = "";
 
       try {
-        const apiKey = keyInput.value.trim();
-        const addr = document.getElementById("addr").value.trim().toLowerCase();
-        if (!apiKey) throw new Error("Önce API anahtarını gir.");
+        const addr = addrInput.value.trim().toLowerCase();
         if (!/^0x[0-9a-f]{40}$/.test(addr)) throw new Error("Geçerli bir 0x cüzdan adresi gir.");
+        syncLink();
 
         stEl.textContent = "BEP-20 transferleri çekiliyor...";
-        const url = `https://api.etherscan.io/v2/api?chainid=56&module=account&action=tokentx&address=${addr}&page=1&offset=25&sort=desc&apikey=${encodeURIComponent(apiKey)}`;
+        const url = `https://bsc.blockscout.com/api/v2/addresses/${addr}/token-transfers?type=ERC-20`;
         const res = await fetch(url);
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const data = await res.json();
 
-        if (data.status !== "1" && !Array.isArray(data.result)) {
-          throw new Error(typeof data.result === "string" ? data.result : (data.message || "API hatası"));
-        }
-
-        const list = Array.isArray(data.result) ? data.result : [];
+        const list = Array.isArray(data.items) ? data.items.slice(0, 25) : [];
         if (!list.length) {
           rowsEl.innerHTML = '<tr><td colspan="5">BEP-20 transfer bulunamadı.</td></tr>';
         } else {
           rowsEl.innerHTML = list.map((tx) => {
-            const dir = tx.to.toLowerCase() === addr ? "GİRİŞ" : "ÇIKIŞ";
-            const peer = dir === "GİRİŞ" ? tx.from : tx.to;
-            const dec = parseInt(tx.tokenDecimal || "18", 10);
-            const amt = (Number(tx.value) / Math.pow(10, dec)).toFixed(4);
-            const sym = tx.tokenSymbol || tx.contractAddress.slice(0, 6);
-            return `<tr><td>${tx.blockNumber}</td><td>${dir}</td><td>${sym}</td><td>${peer.slice(0, 8)}…</td><td>${amt}</td></tr>`;
+            const toAddr = (tx.to && tx.to.hash || "").toLowerCase();
+            const fromAddr = (tx.from && tx.from.hash || "").toLowerCase();
+            const dir = toAddr === addr ? "GİRİŞ" : "ÇIKIŞ";
+            const peer = dir === "GİRİŞ" ? fromAddr : toAddr;
+            const dec = parseInt((tx.total && tx.total.decimals) || (tx.token && tx.token.decimals) || "18", 10);
+            const rawVal = (tx.total && tx.total.value) || "0";
+            const amt = (Number(rawVal) / Math.pow(10, dec)).toFixed(4);
+            const sym = (tx.token && (tx.token.symbol || tx.token.address_hash.slice(0, 6))) || "TOKEN";
+            return `<tr><td>${tx.block_number || "-"}</td><td>${dir}</td><td>${sym}</td><td>${peer ? peer.slice(0, 8) + "…" : "-"}</td><td>${amt}</td></tr>`;
           }).join("");
         }
 
         stEl.textContent = `Güncel · ${list.length} kayıt`;
       } catch (e) {
-        errEl.textContent = "API hatası: " + e.message;
+        errEl.textContent = "Sorgu hatası: " + e.message;
         stEl.textContent = "";
       } finally {
         busy = false;
